@@ -1,0 +1,5 @@
+[plugininstall]
+description=bcpview - view .BCP table data extracted from a .bacpac
+type=wlx
+file=bcpview.wlx64
+defaultdir=bcpview
