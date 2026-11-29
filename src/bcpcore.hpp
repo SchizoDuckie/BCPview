@@ -110,11 +110,15 @@ static inline uint64_t rdLE(const uint8_t* p, int n) {
 }
 
 // Parse one row starting at 'off'. On success fills 'out' and sets 'next'.
+// strict: also reject lengths above the declared column size (used when re-synchronizing after damage).
+// good (optional): receives the number of fields fully parsed when parsing fails.
 inline bool parseRow(const uint8_t* base, uint64_t size, uint64_t off, const std::vector<Column>& cols,
-                     std::vector<Field>& out, uint64_t& next, std::string& err) {
+                     std::vector<Field>& out, uint64_t& next, std::string& err, bool strict = false, size_t* good = nullptr) {
     out.resize(cols.size());
     char eb[256];
-    for (size_t i = 0; i < cols.size(); ++i) {
+    size_t i = 0;
+    struct G { size_t& i; size_t* g; ~G() { if (g) *g = i; } } guard{i, good};
+    for (; i < cols.size(); ++i) {
         const Column& c = cols[i];
         Field& f = out[i];
         f = Field();
@@ -152,6 +156,8 @@ inline bool parseRow(const uint8_t* base, uint64_t size, uint64_t off, const std
         case K_DATETIMEOFFSET: ok = (L >= 8 && L <= 10) || L == 20; break;
         default: break;
         }
+        if (ok && strict && !c.isMax && c.length > 0 && (c.kind == K_CHAR || c.kind == K_NCHAR || c.kind == K_BINARY))
+            ok = L <= (uint64_t)(c.kind == K_BINARY ? c.length : 2 * c.length);
         if (!ok) {
             snprintf(eb, sizeof eb, "column %u: implausible length %llu for type", (unsigned)i + 1, (unsigned long long)L);
             err = eb; return false;
@@ -346,7 +352,7 @@ inline std::wstring format(const uint8_t* base, const Column& c, const Field& f,
         int64_t v = c.kind == K_MONEY ? (int64_t)(((uint64_t)(uint32_t)rdLE(p, 4) << 32) | (uint32_t)rdLE(p + 4, 4))
                                       : (int64_t)(int32_t)rdLE(p, 4);
         uint64_t a = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-        swprintf(b, 96, L"%s%llu.%04llu", v < 0 ? L"-" : L"", (unsigned long long)(a / 10000), (unsigned long long)(a % 10000));
+        swprintf(b, 96, L"%ls%llu.%04llu", v < 0 ? L"-" : L"", (unsigned long long)(a / 10000), (unsigned long long)(a % 10000));
         return b;
     }
     case K_DATETIME: {

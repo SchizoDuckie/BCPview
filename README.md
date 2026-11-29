@@ -24,12 +24,34 @@ The plugin walks up from the `.BCP` file to find `model.xml`. It uses `_rels/.re
 ## Using it
 
 - Rows are shown in a virtual list. The file is memory-mapped and indexed in the background, so large tables open immediately and the row count grows as indexing proceeds.
+- **Sorting:** click a column header. The first click sorts descending (newest first for dates), the second ascending, the third returns to file order; clicking `#` also returns to file order. Sorting runs in the background once indexing has finished and takes about a second per million rows. Numbers and dates sort by value, and text sorts case-insensitively with numbers inside text in numeric order. NULLs count as lowest, and damage markers always go last. The `#` column keeps showing each row's original position in the file.
 - NULLs are shown in gray. Newlines in text are shown as ↵. Binary data is shown as `0x…`.
 - **Ctrl+C** copies the selected rows as TSV with a header row, using full untruncated values. Fields containing tabs or newlines are quoted, so the result pastes cleanly into Excel. **Ctrl+A** selects all rows.
 - **F7 / F3** use Lister's search (case and whole-word options work). It searches all cell values and selects the matching row.
+- **Working with values and blobs:** right-click any cell, or press the menu key, for:
+  - **View value…** (also double-click or Enter): opens the full value in its own window. Text columns show the text; binary columns show a hex dump (first 1 MB). The View menu can also show the bytes as UTF-8 or UTF-16 text, with optional word wrap. **JSON and XML values open formatted with indentation**; F2 switches between formatted and plain, and File → Save formatted… writes the formatted version. XML is parsed by MSXML6, and the plugin only re-indents the parsed tree, so namespaces, CDATA and comments are kept. JSON is re-indented without being parsed, so values are never altered and broken or truncated JSON still comes out readable. XML that isn't well-formed is shown unchanged, with MSXML's error message.
+  - **Copy value**: copies the full, untruncated value.
+  - **Save value to file…**: binary columns are written as the exact raw bytes. Text columns are saved as UTF-8, or as the raw bytes as stored (UTF-16 for nvarchar). The suggested extension comes from the content: `.png`, `.jpg`, `.pdf`, `.zip`, `.json`, `.xml`, and so on.
+  - **Export all '<column>' values to folder…**: writes one file per non-NULL row, named `<row>_<first column value><ext>`. For example, this dumps every image in Sitecore's `Blobs` table at once. Note that Sitecore splits large media across several `Blobs` rows (same `BlobId`, increasing `Index`), so such files come out as separate parts.
+- Binary cells are labelled with their detected type and size, for example `[PNG, 34,512 bytes] 0x8950…`.
 - Esc, N/P, 1-7 and other Lister keys work as usual.
 - The status bar shows the table, column count, row count, and any decode error with its row and byte offset.
 - If a file can't be decoded (for example, no `model.xml`), the plugin shows the reason plus a hex dump of the start of the file.
+
+## Damaged or truncated files
+
+The plugin shows whatever can be read:
+- **Corrupt region in the middle:** it searches ahead for the next point where rows decode cleanly and carries on from there. The skipped bytes appear as one red marker row, for example `⚠ 312 corrupt bytes skipped at offset 4,992`.
+- **File cut short:** the last row shows its complete fields, plus the incomplete field's available bytes, labelled `[cut off: 599,834 of 1,048,576 bytes]`. A partial blob like that can still be saved.
+- **No column layout fits cleanly:** it uses the layout that decodes the furthest.
+
+The status bar summarizes what was skipped. Marker rows are left out of copies and exports.
+
+## Troubleshooting
+
+The plugin writes a short log to `bcpview.log` in its own folder, next to `bcpview.wlx64`. If that folder isn't writable, the log goes to `%LOCALAPPDATA%\bcpview.log` instead, and the plugin's error screen shows the exact path. The log covers each file opened, the `model.xml` and table it resolved, the column layout chosen, the rows indexed, and any errors or crashes inside the plugin. If a file doesn't show, that log says why.
+
+If the file itself can't be opened, the plugin now shows the reason instead of silently falling back to Lister's text view.
 
 ## Dependencies
 
@@ -74,6 +96,9 @@ Source files:
 - `src/bcpcore.hpp`: portable row decoder and value formatting.
 - `src/model.cpp`: MSXML6 model.xml reader, table resolution, and layout candidates.
 - `src/plugin.cpp`: the Lister UI (virtual ListView, background indexer, copy and search).
+- `src/blob.hpp`: the value viewer, save to file, column export and file-type detection.
+- `src/sort.hpp`: column sorting.
+- `src/log.hpp`: the diagnostic log.
 
 Test tools:
 

@@ -70,6 +70,18 @@ int wmain(int argc, wchar_t** argv) {
     out(L"status: " + st + L"\n");
     HWND edit = FindWindowExW(lw, nullptr, L"Edit", nullptr);
     if (edit) { std::wstring t = winText(edit); out(L"ERROR VIEW:\n" + t.substr(0, 3000) + L"\n"); close(lw); return 2; }
+    wchar_t sortEnv[64] = {};
+    if (GetEnvironmentVariableW(L"BCP_SORT", sortEnv, 64)) { // "col,clicks"
+        int scol = _wtoi(sortEnv), clicks = wcschr(sortEnv, L',') ? _wtoi(wcschr(sortEnv, L',') + 1) : 1;
+        for (int k = 0; k < clicks; ++k) {
+            NMLISTVIEW nm = {}; nm.hdr.hwndFrom = list; nm.hdr.idFrom = 1; nm.hdr.code = LVN_COLUMNCLICK; nm.iSubItem = scol;
+            DWORD s0 = GetTickCount();
+            SendMessageW(lw, WM_NOTIFY, 1, (LPARAM)&nm);
+            for (int i = 0; i < 600; ++i) { pump(50); if (statusText(sb).find(L"sorting by") == std::wstring::npos) break; }
+            printf("click %d done in %lu ms\n", k + 1, GetTickCount() - s0);
+        }
+        out(L"status: " + statusText(sb) + L"\n");
+    }
     HWND hdr = (HWND)SendMessageW(list, LVM_GETHEADER, 0, 0);
     int ncol = (int)SendMessageW(hdr, HDM_GETITEMCOUNT, 0, 0);
     int nrow = (int)SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
@@ -109,6 +121,21 @@ int wmain(int argc, wchar_t** argv) {
             else printf("clipboard empty\n");
             CloseClipboard();
         }
+    }
+    if (argc > 8) { // save test: row col path raw
+        typedef int(__stdcall* SaveCell)(HWND, int, int, const WCHAR*, int);
+        auto sc = (SaveCell)GetProcAddress(m, "BcpViewSaveCell");
+        int r = sc(lw, _wtoi(argv[5]), _wtoi(argv[6]), argv[7], _wtoi(argv[8]));
+        printf("savecell -> %d\n", r);
+    }
+    wchar_t viewEnv[64] = {};
+    if (GetEnvironmentVariableW(L"BCP_VIEW", viewEnv, 64)) { // "row,col"
+        typedef HWND(__stdcall* OpenValue)(HWND, int, int);
+        auto ov = (OpenValue)GetProcAddress(m, "BcpViewOpenValue");
+        HWND vw = ov(lw, _wtoi(viewEnv), _wtoi(wcschr(viewEnv, L',') + 1));
+        pump(300);
+        HWND ed = vw ? FindWindowExW(vw, nullptr, L"Edit", nullptr) : nullptr;
+        out(L"VIEW title: " + (vw ? winText(vw) : std::wstring(L"(none)")) + L"\n" + (ed ? winText(ed) : std::wstring()) + L"\nENDVIEW\n");
     }
     t0 = GetTickCount();
     close(lw);

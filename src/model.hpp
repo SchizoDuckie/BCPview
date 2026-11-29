@@ -25,3 +25,6 @@ bool resolveTable(const std::wstring& bcpPath, std::wstring& modelPath, int& cod
 
 // Candidate column layouts to try against the data (first = most likely).
 std::vector<std::vector<bcp::Column>> layoutCandidates(const TableDef& t);
+
+// Pretty-print XML with MSXML6 (SAX reader -> MXXMLWriter with indentation). COM must be initialized.
+bool formatXml(const std::wstring& in, std::wstring& out, std::wstring& err);

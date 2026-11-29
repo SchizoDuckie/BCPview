@@ -345,3 +345,148 @@ std::vector<std::vector<bcp::Column>> layoutCandidates(const TableDef& t) {
     add(false, true);
     return out;
 }
+
+// ---------------- XML pretty printer ----------------
+// MSXML6 parses (DOMDocument60.loadXML); this code only walks the resulting tree and writes it back
+// with indentation. Elements with text content keep their content inline, so mixed content is unchanged.
+
+static void escapeXml(std::wstring& out, const std::wstring& s, bool attr) {
+    for (wchar_t c : s) {
+        switch (c) {
+        case L'&': out += L"&amp;"; break;
+        case L'<': out += L"&lt;"; break;
+        case L'>': out += L"&gt;"; break;
+        case L'"': if (attr) { out += L"&quot;"; break; } out += c; break;
+        case L'\r': if (attr) { out += L"&#13;"; break; } out += c; break;
+        case L'\n': if (attr) { out += L"&#10;"; break; } out += c; break;
+        case L'\t': if (attr) { out += L"&#9;"; break; } out += c; break;
+        default: out += c;
+        }
+    }
+}
+
+static std::wstring nodeName(IXMLDOMNode* n) { BSTR b = nullptr; n->get_nodeName(&b); return takeBstr(b); }
+static std::wstring nodeValue(IXMLDOMNode* n) {
+    VARIANT v; VariantInit(&v);
+    n->get_nodeValue(&v);
+    std::wstring s = v.vt == VT_BSTR && v.bstrVal ? std::wstring(v.bstrVal, SysStringLen(v.bstrVal)) : std::wstring();
+    VariantClear(&v);
+    return s;
+}
+
+template <class F> static void forChildren(IXMLDOMNode* n, F fn) {
+    CP<IXMLDOMNodeList> kids;
+    if (n->get_childNodes(&kids.p) != S_OK || !kids) return;
+    long len = 0;
+    kids->get_length(&len);
+    for (long i = 0; i < len; ++i) {
+        CP<IXMLDOMNode> k;
+        if (kids->get_item(i, &k.p) == S_OK && k) fn(k.p);
+    }
+}
+
+static void serialize(IXMLDOMNode* n, int depth, bool inl, std::wstring& out) {
+    DOMNodeType t = NODE_INVALID;
+    n->get_nodeType(&t);
+    auto indent = [&](int d) { if (!inl) { if (!out.empty()) out += L"\r\n"; out.append((size_t)d * 2, L' '); } };
+    switch (t) {
+    case NODE_ELEMENT: {
+        std::wstring name = nodeName(n);
+        indent(depth);
+        out += L"<" + name;
+        CP<IXMLDOMNamedNodeMap> attrs;
+        if (n->get_attributes(&attrs.p) == S_OK && attrs) {
+            long len = 0;
+            attrs->get_length(&len);
+            for (long i = 0; i < len; ++i) {
+                CP<IXMLDOMNode> a;
+                if (attrs->get_item(i, &a.p) != S_OK || !a) continue;
+                out += L" " + nodeName(a.p) + L"=\"";
+                BSTR b = nullptr; a->get_text(&b);
+                escapeXml(out, takeBstr(b), true);
+                out += L"\"";
+            }
+        }
+        bool any = false, mixed = false;
+        forChildren(n, [&](IXMLDOMNode* k) {
+            any = true;
+            DOMNodeType kt = NODE_INVALID; k->get_nodeType(&kt);
+            if (kt == NODE_TEXT || kt == NODE_CDATA_SECTION || kt == NODE_ENTITY_REFERENCE) {
+                std::wstring v = nodeValue(k);
+                if (kt != NODE_TEXT || v.find_first_not_of(L" \t\r\n") != std::wstring::npos) mixed = true;
+            }
+        });
+        if (!any) { out += L"/>"; break; }
+        out += L">";
+        bool childInline = inl || mixed;
+        forChildren(n, [&](IXMLDOMNode* k) { serialize(k, depth + 1, childInline, out); });
+        if (!childInline) indent(depth);
+        out += L"</" + name + L">";
+        break;
+    }
+    case NODE_TEXT: {
+        std::wstring v = nodeValue(n);
+        if (!inl) { // whitespace-only text between elements: drop
+            if (v.find_first_not_of(L" \t\r\n") == std::wstring::npos) break;
+            indent(depth);
+        }
+        escapeXml(out, v, false);
+        break;
+    }
+    case NODE_CDATA_SECTION: indent(depth); out += L"<![CDATA[" + nodeValue(n) + L"]]>"; break;
+    case NODE_COMMENT: indent(depth); out += L"<!--" + nodeValue(n) + L"-->"; break;
+    case NODE_PROCESSING_INSTRUCTION: indent(depth); out += L"<?" + nodeName(n) + L" " + nodeValue(n) + L"?>"; break;
+    case NODE_DOCUMENT_TYPE: { indent(depth); BSTR b = nullptr; n->get_xml(&b); out += takeBstr(b); break; }
+    case NODE_ENTITY_REFERENCE: indent(depth); out += L"&" + nodeName(n) + L";"; break;
+    case NODE_DOCUMENT: forChildren(n, [&](IXMLDOMNode* k) { serialize(k, 0, false, out); }); break;
+    default: break;
+    }
+}
+
+bool formatXml(const std::wstring& in, std::wstring& out, std::wstring& err) {
+    CP<IXMLDOMDocument2> doc;
+    if (FAILED(CoCreateInstance(kCLSID_DOMDocument60, nullptr, CLSCTX_INPROC_SERVER, kIID_IXMLDOMDocument2, (void**)&doc.p)) || !doc) {
+        err = L"MSXML6 is not available";
+        return false;
+    }
+    doc->put_async(VARIANT_FALSE);
+    doc->put_validateOnParse(VARIANT_FALSE);
+    doc->put_resolveExternals(VARIANT_FALSE);
+    doc->put_preserveWhiteSpace(VARIANT_FALSE);
+    VARIANT v; VariantInit(&v);
+    v.vt = VT_BOOL; v.boolVal = VARIANT_FALSE;
+    setProp(doc.p, L"ProhibitDTD", v); // allow an inline DOCTYPE; external resources are never fetched
+    size_t first = in.find_first_not_of(L" \t\r\n\xFEFF");
+    std::wstring src = first == std::wstring::npos ? in : in.substr(first);
+    // loadXML rejects an encoding declaration that does not match a string source; drop it.
+    if (src.compare(0, 5, L"<?xml") == 0) {
+        size_t e = src.find(L"?>");
+        size_t enc = src.find(L"encoding", 0);
+        if (e != std::wstring::npos && enc != std::wstring::npos && enc < e) {
+            size_t q1 = src.find_first_of(L"\"'", enc), q2 = q1 == std::wstring::npos ? q1 : src.find(src[q1], q1 + 1);
+            if (q2 != std::wstring::npos && q2 < e) {
+                size_t start = enc;
+                while (start > 0 && src[start - 1] == L' ') --start;
+                src.erase(start, q2 + 1 - start);
+            }
+        }
+    }
+    VARIANT_BOOL ok = VARIANT_FALSE;
+    if (FAILED(doc->loadXML(Bstr(src).b, &ok)) || ok != VARIANT_TRUE) {
+        err = L"not well-formed XML";
+        CP<IXMLDOMParseError> pe;
+        if (doc->get_parseError(&pe.p) == S_OK && pe) {
+            BSTR r = nullptr; long line = 0, pos = 0;
+            pe->get_reason(&r); pe->get_line(&line); pe->get_linepos(&pos);
+            std::wstring reason = takeBstr(r);
+            while (!reason.empty() && (reason.back() == L'\n' || reason.back() == L'\r' || reason.back() == L' ')) reason.pop_back();
+            wchar_t b[64] = {};
+            if (line > 0) swprintf(b, 64, L" (line %ld, position %ld)", line, pos);
+            if (!reason.empty() && reason != L"error") err = reason + b;
+        }
+        return false;
+    }
+    out.clear();
+    serialize(doc.p, 0, false, out);
+    return true;
+}
