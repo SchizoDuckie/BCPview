@@ -376,7 +376,13 @@ static void updateStatus(Viewer* v) {
     SendMessageW(v->status, SB_SETTEXTW, 0, (LPARAM)s.c_str());
 }
 
+static void redraw(Viewer* v, bool on) {
+    SendMessageW(v->list, WM_SETREDRAW, on ? TRUE : FALSE, 0);
+    if (on) RedrawWindow(v->list, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
 static void setupColumns(Viewer* v) {
+    redraw(v, false);
     LVCOLUMNW c = {};
     c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
     c.fmt = LVCFMT_LEFT; c.cx = 56; c.pszText = (LPWSTR)L"#";
@@ -387,6 +393,7 @@ static void setupColumns(Viewer* v) {
         c.pszText = (LPWSTR)v->cols[i].name.c_str();
         SendMessageW(v->list, LVM_INSERTCOLUMNW, (WPARAM)(i + 1), (LPARAM)&c);
     }
+    redraw(v, true);
 }
 
 static void autoWidths(Viewer* v) {
@@ -401,23 +408,32 @@ static void autoWidths(Viewer* v) {
         for (size_t i = 0; i < v->cols.size(); ++i) { int x = w(v->cacheText[i]) + 16; if (x > width[i]) width[i] = x; }
     }
     int numW = w(thousands(v->rowsIndexed.load() < 1000 ? 1000 : v->rowsIndexed.load())) + 20;
-    SendMessageW(v->list, LVM_SETCOLUMNWIDTH, 0, numW);
-    for (size_t i = 0; i < v->cols.size(); ++i) SendMessageW(v->list, LVM_SETCOLUMNWIDTH, i + 1, width[i] > 400 ? 400 : width[i]);
     SelectObject(dc, old);
     ReleaseDC(v->list, dc);
+    redraw(v, false); // apply all widths without repainting after each one
+    SendMessageW(v->list, LVM_SETCOLUMNWIDTH, 0, numW);
+    for (size_t i = 0; i < v->cols.size(); ++i) SendMessageW(v->list, LVM_SETCOLUMNWIDTH, i + 1, width[i] > 400 ? 400 : width[i]);
     v->widthsSet = true;
 }
 
 static void refreshCount(Viewer* v) {
     uint64_t n = v->rowsIndexed.load();
     if (n > 0x7FFFFFFE) n = 0x7FFFFFFE;
+    bool firstLayout = false;
+    if (!v->widthsSet) {
+        // Don't show rows at provisional widths: wait until 200 rows (or the whole table) are indexed,
+        // size the columns from them while nothing is drawn, then show everything in one paint.
+        if (n < 200 && !v->done.load()) { updateStatus(v); return; }
+        autoWidths(v); // leaves painting off
+        firstLayout = true;
+    }
     if (n != v->shown) {
         bool first = v->shown == 0;
         v->shown = n;
         SendMessageW(v->list, LVM_SETITEMCOUNT, (WPARAM)n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
         if (first) ListView_SetItemState(v->list, 0, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
     }
-    if (!v->widthsSet && (n >= 200 || v->done.load())) autoWidths(v);
+    if (firstLayout) redraw(v, true);
     updateStatus(v);
 }
 
@@ -811,7 +827,7 @@ EXPORT HWND __stdcall BcpViewOpenValue(HWND listWin, int row, int col) {
     return v->valueWins.empty() ? nullptr : v->valueWins.back();
 }
 
-#define BCPVIEW_VERSION L"1.4"
+#define BCPVIEW_VERSION L"1.5"
 static PVOID g_veh;
 // Log exceptions raised inside this DLL (first chance), so a crash leaves a trace in the log.
 static LONG CALLBACK crashLogger(EXCEPTION_POINTERS* ep) {

@@ -87,6 +87,11 @@ int wmain(int argc, wchar_t** argv) {
     int nrow = (int)SendMessageW(list, LVM_GETITEMCOUNT, 0, 0);
     int maxRows = argc > 4 ? _wtoi(argv[4]) : 20;
     printf("columns=%d rows=%d\n", ncol, nrow);
+    if (GetEnvironmentVariableW(L"BCP_WIDTHS", nullptr, 0)) {
+        printf("widths:");
+        for (int c = 0; c < ncol && c < 8; ++c) printf(" %d", (int)SendMessageW(list, LVM_GETCOLUMNWIDTH, c, 0));
+        printf("\n");
+    }
     std::wstring line;
     for (int c = 0; c < ncol; ++c) {
         wchar_t b[256] = {}; LVCOLUMNW col = {}; col.mask = LVCF_TEXT; col.pszText = b; col.cchTextMax = 256;
